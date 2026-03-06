@@ -7,14 +7,56 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js"></script>
     <script>
-        // Authentication Check
+        // Authentication Check & Profile Load
         async function checkAuth() {
             const sbClient = supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
             const { data: { session } } = await sbClient.auth.getSession();
 
             // Redirect if no session and no legacy auth
             if (!session && sessionStorage.getItem('donero_admin_auth') !== 'true') {
-                window.location.href = 'login.html';
+                window.location.href = '../Onboarding/login.html';
+                return;
+            }
+
+            // If session exists, fetch profile details
+            if (session) {
+                try {
+                    // Try to fetch from restaurants table first
+                    const { data: restaurant, error: resError } = await sbClient
+                        .from('restaurants')
+                        .select('restaurant_name, address')
+                        .eq('owner_id', session.user.id)
+                        .maybeSingle();
+
+                    // Also fetch from profiles for existing consistency
+                    const { data: profile } = await sbClient
+                        .from('profiles')
+                        .select('full_name, cafe_branch')
+                        .eq('id', session.user.id)
+                        .maybeSingle();
+
+                    if (restaurant || profile) {
+                        const finalCafeName = restaurant?.restaurant_name || profile?.cafe_branch || "Donero Cafe";
+                        const finalOwnerName = profile?.full_name || "Cafe Owner";
+
+                        window.adminProfile = {
+                            full_name: finalOwnerName,
+                            cafe_branch: finalCafeName,
+                            address: restaurant?.address || ""
+                        };
+
+                        // Update UI with profile data
+                        document.addEventListener('DOMContentLoaded', () => {
+                            const cafeNameEls = document.querySelectorAll('.cafe-dynamic-name');
+                            const ownerNameEls = document.querySelectorAll('.owner-dynamic-name');
+
+                            cafeNameEls.forEach(el => el.innerText = finalCafeName);
+                            ownerNameEls.forEach(el => el.innerText = finalOwnerName);
+                        });
+                    }
+                } catch (e) {
+                    console.error("Profile load error:", e);
+                }
             }
         }
         checkAuth();
@@ -68,7 +110,8 @@
                         <span class="material-symbols-outlined text-2xl font-bold">coffee</span>
                     </div>
                     <div>
-                        <h2 class="text-xl font-handwritten font-bold leading-tight tracking-tight text-primary">
+                        <h2
+                            class="cafe-dynamic-name text-xl font-handwritten font-bold leading-tight tracking-tight text-primary">
                             Donero Cafe</h2>
                         <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none">Admin
                             Console</p>
@@ -94,7 +137,7 @@
                 </a>
                 <div class="flex items-center gap-3">
                     <div class="text-right hidden sm:block">
-                        <p class="text-sm font-bold">Kunal sir</p>
+                        <p class="owner-dynamic-name text-sm font-bold">Kunal sir</p>
                         <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">App Owner</p>
                     </div>
                     <div
@@ -324,630 +367,662 @@
     <!-- Hidden Iframe for Printing -->
     <iframe id="print-frame" style="display:none;"></iframe>
 
-    <script>
-        // --- localStorage Helper Functions ---
-        function getLocalOrders() {
-            try {
-                return JSON.parse(localStorage.getItem('donero_orders')) || [];
-            } catch (e) {
-                console.error("Error reading storage", e);
-                return [];
-            }
-        }
-        function saveLocalOrders(orders) {
-            localStorage.setItem('donero_orders', JSON.stringify(orders));
-            // Trigger storage event for other windows/tabs to synchronize
-            window.dispatchEvent(new Event('storage'));
-        }
+    // --- Supabase Client Initialization ---
+    const sbClient = supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
 
-        // --- Data State ---
-        let MOCK_ORDERS = []; // Will be populated from Supabase
+    // --- Data State ---
+    let MOCK_ORDERS = []; // Will be populated from Supabase
 
-        const MOCK_STATS = {
-            revenue: '₹0.00',
-            todayRevenue: '₹0.00',
-            revenueTrend: '+0%',
-            totalOrders: 0,
-            todayOrders: 0,
-            cancelled: 0
-        };
+    const MOCK_STATS = {
+    revenue: '₹0.00',
+    todayRevenue: '₹0.00',
+    revenueTrend: '+0%',
+    totalOrders: 0,
+    todayOrders: 0,
+    cancelled: 0
+    };
 
-        // --- State Management ---
-        let currentFilter = 'ALL';
-        let searchQuery = '';
-        let formItems = []; // For Manual Entry Form
-        let editingOrderId = null; // Track if we are editing an order
+    // --- State Management ---
+    let currentFilter = 'ALL';
+    let searchQuery = '';
+    let formItems = []; // For Manual Entry Form
+    let editingOrderId = null; // Track if we are editing an order
 
-        // --- Modal Logic ---
-        function openManualEntryModal() {
-            editingOrderId = null;
-            const modal = document.getElementById('manual-entry-modal');
-            const title = document.getElementById('modal-title');
+    // --- Modal Logic ---
+    function openManualEntryModal() {
+    editingOrderId = null;
+    const modal = document.getElementById('manual-entry-modal');
+    const title = document.getElementById('modal-title');
 
-            title.innerHTML = `<span class="material-symbols-outlined text-primary">add_shopping_cart</span> Create Manual Order`;
-            modal.classList.remove('hidden');
-            document.body.style.overflow = 'hidden';
+    title.innerHTML = `<span class="material-symbols-outlined text-primary">add_shopping_cart</span> Create Manual
+    Order`;
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
 
-            // Reset form
-            document.getElementById('manual-order-form').reset();
-            formItems = [];
-            addItemToForm(); // Start with one item
-            validateManualForm();
-        }
+    // Reset form
+    document.getElementById('manual-order-form').reset();
+    formItems = [];
+    addItemToForm(); // Start with one item
+    validateManualForm();
+    }
 
-        function editOrder(id) {
-            const order = MOCK_ORDERS.find(o => o.id === id);
-            if (!order) return;
+    function editOrder(id) {
+    const order = MOCK_ORDERS.find(o => o.id === id);
+    if (!order) return;
 
-            editingOrderId = id;
-            const modal = document.getElementById('manual-entry-modal');
-            const title = document.getElementById('modal-title');
+    editingOrderId = id;
+    const modal = document.getElementById('manual-entry-modal');
+    const title = document.getElementById('modal-title');
 
-            title.innerHTML = `<span class="material-symbols-outlined text-primary">edit_note</span> Modify Order #${id}`;
-            modal.classList.remove('hidden');
-            document.body.style.overflow = 'hidden';
+    title.innerHTML = `<span class="material-symbols-outlined text-primary">edit_note</span> Modify Order #${id}`;
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
 
-            // Populate form
-            document.getElementById('modal-customer').value = order.customer;
+    // Populate form
+    document.getElementById('modal-customer').value = order.customer;
 
-            // Fix: Table value might be "Table 01" while option is "01"
-            const tableVal = order.table.replace('Table ', '').trim();
-            document.getElementById('modal-table').value = tableVal;
+    // Fix: Table value might be "Table 01" while option is "01"
+    const tableVal = order.table.replace('Table ', '').trim();
+    document.getElementById('modal-table').value = tableVal;
 
-            document.getElementById('modal-notes').value = order.notes || '';
+    document.getElementById('modal-notes').value = order.notes || '';
 
-            formItems = order.items.map(item => ({
-                id: Date.now() + Math.random(),
-                name: item.name,
-                qty: item.qty,
-                price: item.price
-            }));
+    formItems = order.items.map(item => ({
+    id: Date.now() + Math.random(),
+    name: item.name,
+    qty: item.qty,
+    price: item.price
+    }));
 
-            renderFormItems();
-            console.log("DEBUG: editOrder called with id:", id);
-            validateManualForm();
-        }
+    renderFormItems();
+    console.log("DEBUG: editOrder called with id:", id);
+    validateManualForm();
+    }
 
-        function closeModal() {
-            // Alias for the existing closeModal if needed, but we'll use closeManualEntryModal for clarity
-            closeManualEntryModal();
-        }
+    function closeModal() {
+    // Alias for the existing closeModal if needed, but we'll use closeManualEntryModal for clarity
+    closeManualEntryModal();
+    }
 
-        function closeManualEntryModal() {
-            const modal = document.getElementById('manual-entry-modal');
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-        }
+    function closeManualEntryModal() {
+    const modal = document.getElementById('manual-entry-modal');
+    modal.classList.add('hidden');
+    document.body.style.overflow = '';
+    }
 
-        function clearManualForm() {
-            if (confirm('Are you sure you want to clear all form data?')) {
-                document.getElementById('manual-order-form').reset();
-                formItems = [];
-                addItemToForm();
-                calculateFormTotal();
-                validateManualForm();
-            }
-        }
+    function clearManualForm() {
+    if (confirm('Are you sure you want to clear all form data?')) {
+    document.getElementById('manual-order-form').reset();
+    formItems = [];
+    addItemToForm();
+    calculateFormTotal();
+    validateManualForm();
+    }
+    }
 
-        function addItemToForm() {
-            const id = Date.now() + Math.random();
-            formItems.push({ id, name: '', qty: 1, price: 0 });
-            renderFormItems();
-            validateManualForm();
-        }
+    function addItemToForm() {
+    const id = Date.now() + Math.random();
+    formItems.push({ id, name: '', qty: 1, price: 0 });
+    renderFormItems();
+    validateManualForm();
+    }
 
-        function removeItemFromForm(id) {
-            formItems = formItems.filter(item => item.id !== id);
-            renderFormItems();
-            validateManualForm();
-        }
+    function removeItemFromForm(id) {
+    formItems = formItems.filter(item => item.id !== id);
+    renderFormItems();
+    validateManualForm();
+    }
 
-        function updateFormItem(id, field, value) {
-            const item = formItems.find(i => i.id === id);
-            if (item) {
-                if (field === 'price' || field === 'qty') {
-                    item[field] = parseFloat(value) || 0;
-                } else {
-                    item[field] = value;
-                }
-                calculateFormTotal();
-                validateManualForm();
-            }
-        }
+    function updateFormItem(id, field, value) {
+    const item = formItems.find(i => i.id === id);
+    if (item) {
+    if (field === 'price' || field === 'qty') {
+    item[field] = parseFloat(value) || 0;
+    } else {
+    item[field] = value;
+    }
+    calculateFormTotal();
+    validateManualForm();
+    }
+    }
 
-        function validateManualForm() {
-            const customer = document.getElementById('modal-customer').value.trim();
-            const table = document.getElementById('modal-table').value;
-            const hasItems = formItems.length > 0 && formItems.some(i => i.name && i.name.trim() !== '' && i.qty > 0);
+    function validateManualForm() {
+    const customer = document.getElementById('modal-customer').value.trim();
+    const table = document.getElementById('modal-table').value;
+    const hasItems = formItems.length > 0 && formItems.some(i => i.name && i.name.trim() !== '' && i.qty > 0);
 
-            const submitBtn = document.getElementById('create-order-btn');
-            if (submitBtn) {
-                submitBtn.disabled = !(customer && table && hasItems);
+    const submitBtn = document.getElementById('create-order-btn');
+    if (submitBtn) {
+    submitBtn.disabled = !(customer && table && hasItems);
 
-                // Be explicit with text updates
-                const currentText = submitBtn.textContent.trim();
-                if (currentText !== 'Syncing...') {
-                    submitBtn.textContent = editingOrderId ? 'Update Order' : 'Create Order';
-                }
-            }
-        }
+    // Be explicit with text updates
+    const currentText = submitBtn.textContent.trim();
+    if (currentText !== 'Syncing...') {
+    submitBtn.textContent = editingOrderId ? 'Update Order' : 'Create Order';
+    }
+    }
+    }
 
-        function calculateFormTotal() {
-            const total = formItems.reduce((sum, item) => sum + (item.qty * item.price), 0);
-            document.getElementById('modal-total').textContent = `₹${total.toFixed(2)}`;
-        }
+    function calculateFormTotal() {
+    const total = formItems.reduce((sum, item) => sum + (item.qty * item.price), 0);
+    document.getElementById('modal-total').textContent = `₹${total.toFixed(2)}`;
+    }
 
-        function renderFormItems() {
-            const list = document.getElementById('modal-items-list');
-            if (formItems.length === 0) {
-                list.innerHTML = `<p class="text-center text-slate-400 text-xs py-4 border-2 border-dashed border-slate-100 rounded-xl">No items added yet. Use "Add Item" or "Quick Add".</p>`;
-            } else {
-                list.innerHTML = formItems.map(item => `
-                    <div class="flex items-center gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 group">
-                        <div class="flex-1">
-                            <input type="text" value="${item.name}" oninput="updateFormItem(${item.id}, 'name', this.value)" required
-                                class="w-full bg-white border-slate-200 rounded-lg px-3 py-1.5 text-sm focus:ring-1 focus:ring-primary" placeholder="Item Name">
-                        </div>
-                        <div class="w-16">
-                            <input type="number" value="${item.qty}" min="1" oninput="updateFormItem(${item.id}, 'qty', this.value)" required
-                                class="w-full bg-white border-slate-200 rounded-lg px-2 py-1.5 text-sm focus:ring-1 focus:ring-primary text-center" placeholder="Qty">
-                        </div>
-                        <div class="w-24 relative">
-                            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">₹</span>
-                            <input type="number" step="0.01" value="${item.price}" oninput="updateFormItem(${item.id}, 'price', this.value)" required
-                                class="w-full bg-white border-slate-200 rounded-lg pl-6 pr-3 py-1.5 text-sm focus:ring-1 focus:ring-primary" placeholder="Price">
-                        </div>
-                        <button type="button" onclick="removeItemFromForm(${item.id})" class="text-slate-300 hover:text-red-500 transition-colors">
-                            <span class="material-symbols-outlined text-lg">delete</span>
-                        </button>
-                    </div>
-                `).join('');
-            }
-            calculateFormTotal();
-        }
+    function renderFormItems() {
+    const list = document.getElementById('modal-items-list');
+    if (formItems.length === 0) {
+    list.innerHTML = `<p
+        class="text-center text-slate-400 text-xs py-4 border-2 border-dashed border-slate-100 rounded-xl">No items
+        added yet. Use "Add Item" or "Quick Add".</p>`;
+    } else {
+    list.innerHTML = formItems.map(item => {
+    const safeId = typeof item.id === 'string' ? `'${item.id}'` : item.id;
+    return `
+    <div class="flex items-center gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 group">
+        <div class="flex-1">
+            <input type="text" value="${item.name}" oninput="updateFormItem(${safeId}, 'name', this.value)" required
+                class="w-full bg-white border-slate-200 rounded-lg px-3 py-1.5 text-sm focus:ring-1 focus:ring-primary"
+                placeholder="Item Name">
+        </div>
+        <div class="w-16">
+            <input type="number" value="${item.qty}" min="1" oninput="updateFormItem(${safeId}, 'qty', this.value)"
+                required
+                class="w-full bg-white border-slate-200 rounded-lg px-2 py-1.5 text-sm focus:ring-1 focus:ring-primary text-center"
+                placeholder="Qty">
+        </div>
+        <div class="w-24 relative">
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">₹</span>
+            <input type="number" step="0.01" value="${item.price}"
+                oninput="updateFormItem(${safeId}, 'price', this.value)" required
+                class="w-full bg-white border-slate-200 rounded-lg pl-6 pr-3 py-1.5 text-sm focus:ring-1 focus:ring-primary"
+                placeholder="Price">
+        </div>
+        <button type="button" onclick="removeItemFromForm(${safeId})"
+            class="text-slate-300 hover:text-red-500 transition-colors">
+            <span class="material-symbols-outlined text-lg">delete</span>
+        </button>
+    </div>
+    `;
+    }).join('');
+    }
+    calculateFormTotal();
+    }
 
-        function quickAddItem(name, price) {
-            const existing = formItems.find(i => i.name === name);
-            if (existing) {
-                existing.qty += 1;
-            } else {
-                const id = Date.now() + Math.random();
-                formItems.push({ id, name, qty: 1, price });
-            }
-            renderFormItems();
-            validateManualForm();
-        }
+    function quickAddItem(name, price) {
+    const existing = formItems.find(i => i.name === name);
+    if (existing) {
+    existing.qty += 1;
+    } else {
+    const id = Date.now() + Math.random();
+    formItems.push({ id, name, qty: 1, price });
+    }
+    renderFormItems();
+    validateManualForm();
+    }
 
-        // --- Rendering Logic ---
-        function renderOrders() {
-            const grid = document.getElementById('orders-grid');
-            const filterBtns = document.querySelectorAll('.filter-btn');
+    // --- Rendering Logic ---
+    function renderOrders() {
+    const grid = document.getElementById('orders-grid');
+    const filterBtns = document.querySelectorAll('.filter-btn');
 
-            // Update Filter UI
-            filterBtns.forEach(btn => {
-                if (btn.dataset.status === currentFilter) {
-                    btn.classList.add('border-primary');
-                    btn.classList.remove('border-transparent');
-                    btn.querySelector('span').classList.add('text-primary');
-                    btn.querySelector('span').classList.remove('text-slate-500');
-                } else {
-                    btn.classList.remove('border-primary');
-                    btn.classList.add('border-transparent');
-                    btn.querySelector('span').classList.remove('text-primary');
-                    btn.querySelector('span').classList.add('text-slate-500');
-                }
-            });
+    // Update Filter UI
+    filterBtns.forEach(btn => {
+    if (btn.dataset.status === currentFilter) {
+    btn.classList.add('border-primary');
+    btn.classList.remove('border-transparent');
+    btn.querySelector('span').classList.add('text-primary');
+    btn.querySelector('span').classList.remove('text-slate-500');
+    } else {
+    btn.classList.remove('border-primary');
+    btn.classList.add('border-transparent');
+    btn.querySelector('span').classList.remove('text-primary');
+    btn.querySelector('span').classList.add('text-slate-500');
+    }
+    });
 
-            // Filter Orders
-            const q = searchQuery.toLowerCase();
-            const liveStatuses = ['NEW', 'PREPARING', 'READY'];
+    // Filter Orders
+    const q = searchQuery.toLowerCase();
+    const liveStatuses = ['NEW', 'PREPARING', 'READY'];
 
-            let filtered = MOCK_ORDERS.filter(o => {
-                const matchesStatus = currentFilter === 'ALL'
-                    ? liveStatuses.includes(o.status)
-                    : o.status === currentFilter;
+    let filtered = MOCK_ORDERS.filter(o => {
+    const matchesStatus = currentFilter === 'ALL'
+    ? liveStatuses.includes(o.status)
+    : o.status === currentFilter;
 
-                const matchesSearch = o.customer.toLowerCase().includes(q) ||
-                    o.id.toLowerCase().includes(q) ||
-                    o.table.toLowerCase().includes(q) ||
-                    o.items.some(item => item.name.toLowerCase().includes(q));
-                return matchesStatus && matchesSearch;
-            });
+    const matchesSearch = o.customer.toLowerCase().includes(q) ||
+    o.id.toLowerCase().includes(q) ||
+    o.table.toLowerCase().includes(q) ||
+    o.items.some(item => item.name.toLowerCase().includes(q));
+    return matchesStatus && matchesSearch;
+    });
 
-            // Update Counts
-            document.getElementById('count-all').textContent = MOCK_ORDERS.filter(o => liveStatuses.includes(o.status)).length;
-            document.getElementById('count-new').textContent = MOCK_ORDERS.filter(o => o.status === 'NEW').length;
-            document.getElementById('count-preparing').textContent = MOCK_ORDERS.filter(o => o.status === 'PREPARING').length;
-            document.getElementById('count-ready').textContent = MOCK_ORDERS.filter(o => o.status === 'READY').length;
-            document.getElementById('count-served').textContent = MOCK_ORDERS.filter(o => o.status === 'SERVED' || o.status === 'PAID').length;
+    // Update Counts
+    document.getElementById('count-all').textContent = MOCK_ORDERS.filter(o => liveStatuses.includes(o.status)).length;
+    document.getElementById('count-new').textContent = MOCK_ORDERS.filter(o => o.status === 'NEW').length;
+    document.getElementById('count-preparing').textContent = MOCK_ORDERS.filter(o => o.status === 'PREPARING').length;
+    document.getElementById('count-ready').textContent = MOCK_ORDERS.filter(o => o.status === 'READY').length;
+    document.getElementById('count-served').textContent = MOCK_ORDERS.filter(o => o.status === 'SERVED' || o.status ===
+    'PAID').length;
 
 
-            if (filtered.length === 0) {
-                grid.innerHTML = `
-                <div class="col-span-full bg-white/50 rounded-xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center p-8 text-center min-h-[400px]">
-                    <span class="material-symbols-outlined text-4xl text-slate-300 mb-2">pending_actions</span>
-                    <p class="text-slate-400 font-medium">No orders found matching your criteria...</p>
-                    <p class="text-[10px] text-slate-300 mt-1">Updates in real-time</p>
+    if (filtered.length === 0) {
+    grid.innerHTML = `
+    <div
+        class="col-span-full bg-white/50 rounded-xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center p-8 text-center min-h-[400px]">
+        <span class="material-symbols-outlined text-4xl text-slate-300 mb-2">pending_actions</span>
+        <p class="text-slate-400 font-medium">No orders found matching your criteria...</p>
+        <p class="text-[10px] text-slate-300 mt-1">Updates in real-time</p>
+    </div>
+    `;
+    return;
+    }
+
+    grid.innerHTML = filtered.map(order => createOrderCard(order)).join('');
+
+    // Add event listeners to buttons
+    grid.querySelectorAll('[data-action]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+    const action = e.currentTarget.dataset.action;
+    const id = e.currentTarget.dataset.id;
+    handleAction(id, action);
+    });
+    });
+    }
+
+    function createOrderCard(order) {
+    const statusCfg = {
+    NEW: { label: 'New Order', border: 'border-primary', bg: 'bg-primary/10', color: 'text-primary' },
+    PREPARING: { label: 'Preparing', border: 'border-yellow-500', bg: 'bg-yellow-50', color: 'text-yellow-700' },
+    READY: { label: 'Ready', border: 'border-green-500', bg: 'bg-green-50', color: 'text-green-700' },
+    SERVED: { label: 'Served', border: 'border-slate-400', bg: 'bg-slate-50', color: 'text-slate-600' },
+    PAID: { label: 'Paid', border: 'border-slate-800', bg: 'bg-slate-100', color: 'text-slate-800' }
+    };
+    const cfg = statusCfg[order.status];
+
+    return `
+    <div class="bg-white rounded-xl shadow-md border-l-4 ${cfg.border} overflow-hidden flex flex-col">
+        <div class="p-4 border-b border-primary/5 flex justify-between items-start">
+            <div>
+                <div class="flex items-center gap-2 mb-1">
+                    <span
+                        class="${cfg.bg} ${cfg.color} text-[10px] font-black uppercase px-2 py-0.5 rounded tracking-widest">${cfg.label}</span>
+                    <span class="text-slate-400 text-xs font-medium">#${order.id}</span>
                 </div>
-            `;
-                return;
-            }
-
-            grid.innerHTML = filtered.map(order => createOrderCard(order)).join('');
-
-            // Add event listeners to buttons
-            grid.querySelectorAll('[data-action]').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    const action = e.currentTarget.dataset.action;
-                    const id = e.currentTarget.dataset.id;
-                    handleAction(id, action);
-                });
-            });
-        }
-
-        function createOrderCard(order) {
-            const statusCfg = {
-                NEW: { label: 'New Order', border: 'border-primary', bg: 'bg-primary/10', color: 'text-primary' },
-                PREPARING: { label: 'Preparing', border: 'border-yellow-500', bg: 'bg-yellow-50', color: 'text-yellow-700' },
-                READY: { label: 'Ready', border: 'border-green-500', bg: 'bg-green-50', color: 'text-green-700' },
-                SERVED: { label: 'Served', border: 'border-slate-400', bg: 'bg-slate-50', color: 'text-slate-600' },
-                PAID: { label: 'Paid', border: 'border-slate-800', bg: 'bg-slate-100', color: 'text-slate-800' }
-            };
-            const cfg = statusCfg[order.status];
-
-            return `
-            <div class="bg-white rounded-xl shadow-md border-l-4 ${cfg.border} overflow-hidden flex flex-col">
-                <div class="p-4 border-b border-primary/5 flex justify-between items-start">
-                    <div>
-                        <div class="flex items-center gap-2 mb-1">
-                            <span class="${cfg.bg} ${cfg.color} text-[10px] font-black uppercase px-2 py-0.5 rounded tracking-widest">${cfg.label}</span>
-                            <span class="text-slate-400 text-xs font-medium">#${order.id}</span>
-                        </div>
-                        <h3 class="text-lg font-bold leading-none">Table ${order.table}</h3>
-                    </div>
-                    <div class="text-right">
-                        <p class="text-sm font-bold text-primary">₹${order.total.toFixed(2)}</p>
-                        <p class="text-[10px] text-slate-400">${order.time}</p>
-                    </div>
-                </div>
-                <div class="p-4 flex-1 space-y-4">
-                    <div class="flex items-center gap-3">
-                        <div class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-400">
-                            <span class="material-symbols-outlined text-sm">person</span>
-                        </div>
-                        <div>
-                            <p class="text-xs text-slate-500 leading-none mb-0.5">Customer</p>
-                            <p class="text-sm font-bold">${order.customer}</p>
-                        </div>
-                    </div>
-                    <div class="space-y-2">
-                        <p class="text-xs font-bold text-slate-400 uppercase tracking-tighter">Items</p>
-                        <div class="space-y-1.5">
-                            ${order.items.map(it => `
-                                <div class="flex justify-between items-center text-sm">
-                                    <span class="flex items-center gap-2">
-                                        <b>${it.qty}x</b> ${it.name}
-                                    </span>
-                                    <span class="text-slate-400">₹${(it.qty * it.price).toFixed(2)}</span>
-                                </div>
-                            `).join('')}
-                        </div>
-                    </div>
-                    ${order.notes ? `
-                        <div class="bg-primary/5 rounded-lg p-3 border border-primary/10">
-                            <p class="text-xs font-bold text-primary uppercase mb-1 flex items-center gap-1">
-                                <span class="material-symbols-outlined text-sm">description</span> Special Notes
-                            </p>
-                            <p class="text-xs italic text-slate-600">"${order.notes}"</p>
-                        </div>
-                    ` : ''}
-                    ${order.status === 'PREPARING' ? `
-                        <div class="border-t border-slate-100 pt-4">
-                            <div class="flex items-center justify-between text-xs font-medium text-slate-500">
-                                <span>Preparation Progress</span>
-                                <span>${order.progress}%</span>
-                            </div>
-                            <div class="w-full bg-slate-100 rounded-full h-1.5 mt-2">
-                                <div class="bg-yellow-500 h-1.5 rounded-full" style="width: ${order.progress}%"></div>
-                            </div>
-                        </div>
-                    ` : ''}
-                    ${order.status === 'READY' ? `
-                        <div class="bg-green-50 rounded-lg p-3 border border-green-100 flex items-center gap-3">
-                            <span class="material-symbols-outlined text-green-600">notifications_active</span>
-                            <p class="text-xs text-green-800 font-medium">Customer has been notified for pickup.</p>
-                        </div>
-                    ` : ''}
-                </div>
-                <div class="bg-slate-50 p-4 grid grid-cols-2 gap-2">
-                    ${getActionButtons(order)}
-                    <button onclick="printOrderTicket('${order.id}')" class="bg-white border border-slate-200 text-slate-600 font-bold py-2 px-3 rounded text-sm hover:bg-slate-50 transition-colors flex items-center justify-center gap-2">
-                        <span class="material-symbols-outlined text-base">print</span> Ticket
-                    </button>
-                    ${order.status !== 'CANCELLED' ? `
-                        <div class="col-span-2 flex gap-2 mt-1">
-                            <button class="flex-1 text-red-500 font-bold py-1.5 text-xs hover:bg-red-50 transition-colors border border-red-100 rounded bg-white flex items-center justify-center gap-1" data-id="${order.id}" data-action="CANCEL">
-                                <span class="material-symbols-outlined text-[14px]">cancel</span> Cancel
-                            </button>
-                            <button onclick="editOrder('${order.id}')" class="flex-1 text-slate-400 font-bold py-1.5 text-xs hover:bg-slate-50 transition-colors border border-slate-100 rounded bg-white flex items-center justify-center gap-1">
-                                <span class="material-symbols-outlined text-[14px]">edit</span> Edit
-                            </button>
-                        </div>
-                    ` : `
-                        <p class="col-span-2 text-center text-[10px] text-slate-400 font-bold uppercase py-2">Order Cancelled</p>
-                    `}
-                </div>
+                <h3 class="text-lg font-bold leading-none">Table ${order.table}</h3>
             </div>
-        `;
-        }
-
-        function getActionButtons(order) {
-            if (order.status === 'NEW') {
-                return `<button data-id="${order.id}" data-action="PREPARING" class="bg-primary text-white font-bold py-2 px-3 rounded text-sm hover:bg-primary/90 transition-colors flex items-center justify-center gap-2">
-                <span class="material-symbols-outlined text-base">play_arrow</span> Accept
-            </button>`;
-            }
-            if (order.status === 'PREPARING') {
-                return `<button data-id="${order.id}" data-action="READY" class="bg-yellow-500 text-white font-bold py-2 px-3 rounded text-sm hover:bg-yellow-600 transition-colors flex items-center justify-center gap-2">
-                <span class="material-symbols-outlined text-base">check_circle</span> Mark Ready
-            </button>`;
-            }
-            if (order.status === 'READY') {
-                return `<button data-id="${order.id}" data-action="SERVED" class="bg-green-500 text-white font-bold py-2 px-3 rounded text-sm hover:bg-green-600 transition-colors flex items-center justify-center gap-2">
-                <span class="material-symbols-outlined text-base">delivery_dining</span> Mark Served
-            </button>`;
-            }
-            return '';
-        }
-
-        function renderStats() {
-            const statsContainer = document.getElementById('stats-summary');
-            const stats = [
-                {
-                    title: "Today's Earning",
-                    value: MOCK_STATS.todayRevenue,
-                    subtext: `Total Revenue: ${MOCK_STATS.revenue}`,
-                    icon: "payments",
-                    color: "primary"
-                },
-                {
-                    title: "Orders Today",
-                    value: MOCK_STATS.todayOrders,
-                    subtext: `Total Orders: ${MOCK_STATS.totalOrders}`,
-                    icon: "list_alt",
-                    color: "slate-900"
-                }
-            ];
-
-            statsContainer.innerHTML = stats.map(stat => `
-            <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col justify-between">
+            <div class="text-right">
+                <p class="text-sm font-bold text-primary">₹${order.total.toFixed(2)}</p>
+                <p class="text-[10px] text-slate-400">${order.time}</p>
+            </div>
+        </div>
+        <div class="p-4 flex-1 space-y-4">
+            <div class="flex items-center gap-3">
+                <div class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-400">
+                    <span class="material-symbols-outlined text-sm">person</span>
+                </div>
                 <div>
-                    <p class="text-slate-500 text-[10px] font-bold uppercase mb-1">${stat.title}</p>
-                    <h4 class="text-2xl font-black ${stat.color === 'primary' ? 'text-primary' : ''}" style="${stat.color !== 'primary' ? `color: ${stat.color}` : ''}">${stat.value}</h4>
+                    <p class="text-xs text-slate-500 leading-none mb-0.5">Customer</p>
+                    <p class="text-sm font-bold">${order.customer}</p>
                 </div>
-                ${stat.subtext ? `<p class="text-[10px] font-bold text-slate-400 mt-2 uppercase tracking-tight">${stat.subtext}</p>` : ''}
             </div>
-        `).join('');
+            <div class="space-y-2">
+                <p class="text-xs font-bold text-slate-400 uppercase tracking-tighter">Items</p>
+                <div class="space-y-1.5">
+                    ${order.items.map(it => `
+                    <div class="flex justify-between items-center text-sm">
+                        <span class="flex items-center gap-2">
+                            <b>${it.qty}x</b> ${it.name}
+                        </span>
+                        <span class="text-slate-400">₹${(it.qty * it.price).toFixed(2)}</span>
+                    </div>
+                    `).join('')}
+                </div>
+            </div>
+            ${order.notes ? `
+            <div class="bg-primary/5 rounded-lg p-3 border border-primary/10">
+                <p class="text-xs font-bold text-primary uppercase mb-1 flex items-center gap-1">
+                    <span class="material-symbols-outlined text-sm">description</span> Special Notes
+                </p>
+                <p class="text-xs italic text-slate-600">"${order.notes}"</p>
+            </div>
+            ` : ''}
+            ${order.status === 'PREPARING' ? `
+            <div class="border-t border-slate-100 pt-4">
+                <div class="flex items-center justify-between text-xs font-medium text-slate-500">
+                    <span>Preparation Progress</span>
+                    <span>${order.progress}%</span>
+                </div>
+                <div class="w-full bg-slate-100 rounded-full h-1.5 mt-2">
+                    <div class="bg-yellow-500 h-1.5 rounded-full" style="width: ${order.progress}%"></div>
+                </div>
+            </div>
+            ` : ''}
+            ${order.status === 'READY' ? `
+            <div class="bg-green-50 rounded-lg p-3 border border-green-100 flex items-center gap-3">
+                <span class="material-symbols-outlined text-green-600">notifications_active</span>
+                <p class="text-xs text-green-800 font-medium">Customer has been notified for pickup.</p>
+            </div>
+            ` : ''}
+        </div>
+        <div class="bg-slate-50 p-4 grid grid-cols-2 gap-2">
+            ${getActionButtons(order)}
+            <button onclick="printOrderTicket('${order.id}')"
+                class="bg-white border border-slate-200 text-slate-600 font-bold py-2 px-3 rounded text-sm hover:bg-slate-50 transition-colors flex items-center justify-center gap-2">
+                <span class="material-symbols-outlined text-base">print</span> Ticket
+            </button>
+            ${order.status !== 'CANCELLED' ? `
+            <div class="col-span-2 flex gap-2 mt-1">
+                <button
+                    class="flex-1 text-red-500 font-bold py-1.5 text-xs hover:bg-red-50 transition-colors border border-red-100 rounded bg-white flex items-center justify-center gap-1"
+                    data-id="${order.id}" data-action="CANCEL">
+                    <span class="material-symbols-outlined text-[14px]">cancel</span> Cancel
+                </button>
+                <button onclick="editOrder('${order.id}')"
+                    class="flex-1 text-slate-400 font-bold py-1.5 text-xs hover:bg-slate-50 transition-colors border border-slate-100 rounded bg-white flex items-center justify-center gap-1">
+                    <span class="material-symbols-outlined text-[14px]">edit</span> Edit
+                </button>
+            </div>
+            ` : `
+            <p class="col-span-2 text-center text-[10px] text-slate-400 font-bold uppercase py-2">Order Cancelled</p>
+            `}
+        </div>
+    </div>
+    `;
+    }
+
+    function getActionButtons(order) {
+    if (order.status === 'NEW') {
+    return `<button data-id="${order.id}" data-action="PREPARING"
+        class="bg-primary text-white font-bold py-2 px-3 rounded text-sm hover:bg-primary/90 transition-colors flex items-center justify-center gap-2">
+        <span class="material-symbols-outlined text-base">play_arrow</span> Accept
+    </button>`;
+    }
+    if (order.status === 'PREPARING') {
+    return `<button data-id="${order.id}" data-action="READY"
+        class="bg-yellow-500 text-white font-bold py-2 px-3 rounded text-sm hover:bg-yellow-600 transition-colors flex items-center justify-center gap-2">
+        <span class="material-symbols-outlined text-base">check_circle</span> Mark Ready
+    </button>`;
+    }
+    if (order.status === 'READY') {
+    return `<button data-id="${order.id}" data-action="SERVED"
+        class="bg-green-500 text-white font-bold py-2 px-3 rounded text-sm hover:bg-green-600 transition-colors flex items-center justify-center gap-2">
+        <span class="material-symbols-outlined text-base">delivery_dining</span> Mark Served
+    </button>`;
+    }
+    return '';
+    }
+
+    function renderStats() {
+    const statsContainer = document.getElementById('stats-summary');
+    const stats = [
+    {
+    title: "Today's Earning",
+    value: MOCK_STATS.todayRevenue,
+    subtext: `Total Revenue: ${MOCK_STATS.revenue}`,
+    icon: "payments",
+    color: "primary"
+    },
+    {
+    title: "Orders Today",
+    value: MOCK_STATS.todayOrders,
+    subtext: `Total Orders: ${MOCK_STATS.totalOrders}`,
+    icon: "list_alt",
+    color: "slate-900"
+    }
+    ];
+
+    statsContainer.innerHTML = stats.map(stat => `
+    <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col justify-between">
+        <div>
+            <p class="text-slate-500 text-[10px] font-bold uppercase mb-1">${stat.title}</p>
+            <h4 class="text-2xl font-black ${stat.color === 'primary' ? 'text-primary' : ''}"
+                style="${stat.color !== 'primary' ? `color: ${stat.color}` : ''}">${stat.value}</h4>
+        </div>
+        ${stat.subtext ? `<p class="text-[10px] font-bold text-slate-400 mt-2 uppercase tracking-tight">${stat.subtext}
+        </p>` : ''}
+    </div>
+    `).join('');
+    }
+
+    async function handleAction(id, action) {
+    const btn = document.querySelector(`[data-id="${id}"][data-action="${action}"]`);
+    if (btn) btn.disabled = true;
+
+    try {
+    if (action === 'CANCEL') {
+    if (confirm('Are you sure you want to cancel this order?')) {
+    const { error } = await sbClient.from('orders').update({ status: 'CANCELLED' }).eq('id', id);
+    if (error) throw error;
+    }
+    return;
+    }
+
+    const { error } = await sbClient.from('orders').update({ status: action }).eq('id', id);
+    if (error) throw error;
+
+    showLiveNotification(`Order #${id.slice(-4)} updated to ${action}`);
+    } catch (err) {
+    console.error('Update error:', err);
+    alert(`Update Failed: ${err.message}`);
+    } finally {
+    if (btn) btn.disabled = false;
+    }
+    }
+
+    // --- Initialization ---
+    document.addEventListener('DOMContentLoaded', () => {
+    // Modal Hook
+    document.getElementById('manual-entry-btn').addEventListener('click', openManualEntryModal);
+
+    // Validation Hooks
+    document.getElementById('modal-customer').addEventListener('input', validateManualForm);
+    document.getElementById('modal-table').addEventListener('change', validateManualForm);
+
+    // Form Submission
+    document.getElementById('manual-order-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+
+    // Filter out empty items
+    const validItems = formItems.filter(i => i.name && i.name.trim() !== '' && i.qty > 0);
+    if (validItems.length === 0) {
+    alert('Please add at least one valid item to the order.');
+    return;
+    }
+
+    const orderData = {
+    customer: document.getElementById('modal-customer').value,
+    table_no: document.getElementById('modal-table').value,
+    items: validItems.map(i => ({ name: i.name, qty: i.qty, price: i.price })),
+    total: validItems.reduce((sum, item) => sum + (item.qty * item.price), 0),
+    notes: document.getElementById('modal-notes').value
+    };
+
+    // If not editing, it's a NEW order
+    if (!editingOrderId) {
+    orderData.status = 'NEW';
+    orderData.payment = 'Cash (Unpaid)';
+    }
+
+    const submitBtn = document.getElementById('create-order-btn');
+    if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerText = 'Syncing...';
+    }
+
+    try {
+    console.log("Submitting to Supabase. Mode:", editingOrderId ? "UPDATE" : "INSERT", "ID:", editingOrderId);
+
+    const payload = {
+    customer_name: orderData.customer,
+    table_number: orderData.table_no,
+    items: orderData.items,
+    total_amount: orderData.total,
+    notes: orderData.notes,
+    status: orderData.status || 'NEW'
+    };
+
+    if (editingOrderId) {
+    const { error } = await sbClient.from('orders').update(payload).eq('id', editingOrderId);
+    if (error) throw error;
+    console.log("Update success for:", editingOrderId);
+    } else {
+    const { error } = await sbClient.from('orders').insert([payload]);
+    if (error) throw error;
+    console.log("Insert success");
+    }
+
+    closeManualEntryModal();
+    if (editingOrderId) alert(`Order updated successfully!`);
+    else alert(`Order created successfully!`);
+    } catch (err) {
+    console.error('Submission error:', err);
+    alert(`Submission Failed: ${err.message || "Unknown error"}`);
+    } finally {
+    const submitBtn = document.getElementById('create-order-btn');
+    if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = editingOrderId ? 'Update Order' : 'Create Order';
+    }
+    }
+    });
+
+    // Filter Event Listeners
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+    currentFilter = btn.dataset.status;
+    renderOrders();
+    });
+    });
+
+    // Search Event Listener
+    const searchInput = document.getElementById('search-input');
+    const clearBtn = document.getElementById('clear-search');
+
+    searchInput.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    clearBtn.classList.toggle('hidden', !searchQuery);
+    renderOrders();
+    });
+
+    clearBtn.addEventListener('click', () => {
+    searchQuery = '';
+    searchInput.value = '';
+    clearBtn.classList.add('hidden');
+    searchInput.focus();
+    renderOrders();
+    });
+
+    // Initial Render
+    renderOrders();
+    renderStats();
+
+    // Start everything
+    fetchInitialOrders();
+    setupRealtimeListener();
+    });
+
+    // --- Realtime and Initial Fetch ---
+    async function fetchInitialOrders() {
+    const refreshBtn = document.querySelector('button[onclick="fetchInitialOrders()"]');
+    if (refreshBtn) refreshBtn.querySelector('span').classList.add('animate-spin');
+
+    try {
+    const { data, error } = await sbClient
+    .from('orders')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    MOCK_ORDERS = data.map(o => ({
+    id: o.id,
+    customer: o.customer_name,
+    table: o.table_number,
+    items: o.items,
+    total: parseFloat(o.total_amount),
+    status: o.status,
+    notes: o.notes,
+    time: formatDbDate(o.created_at),
+    created_at: o.created_at,
+    progress: o.status === 'PREPARING' ? 45 : 0 // Mock progress for UI
+    }));
+
+    updateStatsFromData();
+    renderOrders();
+    renderStats();
+    } catch (err) {
+    console.error("Fetch error:", err);
+    } finally {
+    if (refreshBtn) {
+    setTimeout(() => refreshBtn.querySelector('span').classList.remove('animate-spin'), 500);
+    }
+    }
+    }
+
+    function setupRealtimeListener() {
+    console.log("Setting up Supabase Realtime...");
+    sbClient
+    .channel('schema-db-changes')
+    .on(
+    'postgres_changes',
+    { event: '*', schema: 'public', table: 'orders' },
+    (payload) => {
+    console.log('Change received!', payload);
+    fetchInitialOrders();
+    if (payload.eventType === 'INSERT') {
+    showLiveNotification("New Order Received!");
+    // Play a sound if possible
+    try { new Audio('https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3').play(); } catch(e){}
+    }
+    }
+    )
+    .subscribe();
+    }
+
+    function formatDbDate(dateString) {
+    const date = new Date(dateString);
+    const now = new Date();
+    const diffMs = now - date;
+    const diffMins = Math.floor(diffMs / 60000);
+
+    if (diffMins < 1) return 'Just now' ; if (diffMins < 60) return `${diffMins} mins ago`; const
+        diffHours=Math.floor(diffMins / 60); if (diffHours < 24) return `${diffHours} hours ago`; return
+        date.toLocaleDateString(); } async function updateConnectionStatus() { const
+        badge=document.getElementById('live-connection'); if (!badge) return; try { const { data, error }=await
+        sbClient.from('orders').select('count', { count: 'exact' , head: true }); if (error) throw error;
+        badge.innerHTML=`<span class="w-2 h-2 bg-green-500 rounded-full mr-2"></span> Supabase Database Online`;
+        badge.className = 'flex items-center text-xs font-semibold text-green-600 bg-green-50 px-2.5 py-1 rounded-full
+        border border-green-200';
+        } catch (e) {
+        badge.innerHTML = `<span class="w-2 h-2 bg-red-500 rounded-full mr-2"></span> Connection Blocked`;
+        badge.className = 'flex items-center text-xs font-semibold text-red-600 bg-red-50 px-2.5 py-1 rounded-full
+        border border-red-200';
         }
-
-        function handleAction(id, action) {
-            let orders = getLocalOrders();
-            const index = orders.findIndex(o => o.id === id);
-
-            if (index === -1) return;
-
-            if (action === 'CANCEL') {
-                if (confirm('Are you sure you want to cancel this order?')) {
-                    orders[index].status = 'CANCELLED';
-                    saveLocalOrders(orders);
-                    fetchInitialOrders();
-                }
-                return;
-            }
-
-            // Update status in local storage
-            orders[index].status = action;
-            if (action === 'PREPARING') orders[index].progress = 0;
-
-            saveLocalOrders(orders);
-            fetchInitialOrders();
-        }
-
-        // --- Initialization ---
-        document.addEventListener('DOMContentLoaded', () => {
-            // Modal Hook
-            document.getElementById('manual-entry-btn').addEventListener('click', openManualEntryModal);
-
-            // Validation Hooks
-            document.getElementById('modal-customer').addEventListener('input', validateManualForm);
-            document.getElementById('modal-table').addEventListener('change', validateManualForm);
-
-            // Form Submission
-            document.getElementById('manual-order-form').addEventListener('submit', async (e) => {
-                e.preventDefault();
-
-                // Filter out empty items
-                const validItems = formItems.filter(i => i.name && i.name.trim() !== '' && i.qty > 0);
-                if (validItems.length === 0) {
-                    alert('Please add at least one valid item to the order.');
-                    return;
-                }
-
-                const orderData = {
-                    customer: document.getElementById('modal-customer').value,
-                    table_no: document.getElementById('modal-table').value,
-                    items: validItems.map(i => ({ name: i.name, qty: i.qty, price: i.price })),
-                    total: validItems.reduce((sum, item) => sum + (item.qty * item.price), 0),
-                    notes: document.getElementById('modal-notes').value
-                };
-
-                // If not editing, it's a NEW order
-                if (!editingOrderId) {
-                    orderData.status = 'NEW';
-                    orderData.payment = 'Cash (Unpaid)';
-                }
-
-                const submitBtn = document.getElementById('create-order-btn');
-                if (submitBtn) {
-                    submitBtn.disabled = true;
-                    submitBtn.innerText = 'Syncing...';
-                }
-
-                try {
-                    console.log("Submitting. Mode:", editingOrderId ? "UPDATE" : "INSERT", "ID:", editingOrderId);
-                    console.log("Submission Data:", orderData);
-
-                    let orders = getLocalOrders();
-                    if (editingOrderId) {
-                        const index = orders.findIndex(o => o.id === editingOrderId);
-                        if (index !== -1) {
-                            orders[index] = { ...orders[index], ...orderData };
-                        }
-                        console.log("Update success for:", editingOrderId);
-                    } else {
-                        const newOrder = {
-                            id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
-                            ...orderData,
-                            created_at: new Date().toISOString()
-                        };
-                        orders.unshift(newOrder);
-                        console.log("Insert success for:", newOrder.id);
-                    }
-                    saveLocalOrders(orders);
-                    closeManualEntryModal();
-                    fetchInitialOrders();
-                    if (editingOrderId) alert(`Order ${editingOrderId} updated successfully!`);
-                    else alert(`Order created successfully!`);
-                } catch (err) {
-                    console.error('Submission error:', err);
-                    alert(`Submission Failed: ${err.message || "Unknown error"}`);
-                } finally {
-                    const submitBtn = document.getElementById('create-order-btn');
-                    if (submitBtn) {
-                        submitBtn.disabled = false;
-                        submitBtn.textContent = editingOrderId ? 'Update Order' : 'Create Order';
-                    }
-                }
-            });
-
-            // Filter Event Listeners
-            document.querySelectorAll('.filter-btn').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    currentFilter = btn.dataset.status;
-                    renderOrders();
-                });
-            });
-
-            // Search Event Listener
-            const searchInput = document.getElementById('search-input');
-            const clearBtn = document.getElementById('clear-search');
-
-            searchInput.addEventListener('input', (e) => {
-                searchQuery = e.target.value;
-                clearBtn.classList.toggle('hidden', !searchQuery);
-                renderOrders();
-            });
-
-            clearBtn.addEventListener('click', () => {
-                searchQuery = '';
-                searchInput.value = '';
-                clearBtn.classList.add('hidden');
-                searchInput.focus();
-                renderOrders();
-            });
-
-            // Initial Render
-            renderOrders();
-            renderStats();
-
-            // Start everything
-            fetchInitialOrders();
-            setupRealtimeListener();
-        });
-
-        // --- Realtime and Initial Fetch ---
-        function fetchInitialOrders() {
-            const refreshBtn = document.querySelector('button[onclick="fetchInitialOrders()"]');
-            if (refreshBtn) refreshBtn.querySelector('span').classList.add('animate-spin');
-
-            try {
-                const data = getLocalOrders();
-
-                MOCK_ORDERS = data.map(o => ({
-                    ...o,
-                    table: o.table_no, // Mapping DB naming to UI naming
-                    time: formatDbDate(o.created_at)
-                }));
-                updateStatsFromData();
-                renderOrders();
-                renderStats();
-            } finally {
-                if (refreshBtn) {
-                    setTimeout(() => refreshBtn.querySelector('span').classList.remove('animate-spin'), 500);
-                }
-            }
-        }
-
-        function setupRealtimeListener() {
-            // Listen for changes from other tabs/windows
-            window.addEventListener('storage', () => {
-                console.log('Storage change detected, refreshing dashboard...');
-                fetchInitialOrders();
-            });
-        }
-
-        function formatDbDate(dateString) {
-            const date = new Date(dateString);
-            const now = new Date();
-            const diffMs = now - date;
-            const diffMins = Math.floor(diffMs / 60000);
-
-            if (diffMins < 1) return 'Just now';
-            if (diffMins < 60) return `${diffMins} mins ago`;
-            const diffHours = Math.floor(diffMins / 60);
-            if (diffHours < 24) return `${diffHours} hours ago`;
-            return date.toLocaleDateString();
-        }
-
-        function updateConnectionStatus() {
-            const badge = document.getElementById('live-connection');
-            if (!badge) return;
-
-            // In local mode, we just check if storage is available
-            try {
-                localStorage.setItem('test', 'test');
-                localStorage.removeItem('test');
-                badge.innerHTML = `<span class="w-2 h-2 bg-blue-500 rounded-full mr-2"></span> Local Database Active`;
-                badge.className = 'flex items-center text-xs font-semibold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200';
-            } catch (e) {
-                badge.innerHTML = `<span class="w-2 h-2 bg-red-500 rounded-full mr-2"></span> Storage Error`;
-                badge.className = 'flex items-center text-xs font-semibold text-red-600 bg-red-50 px-2.5 py-1 rounded-full border border-red-200';
-            }
         }
 
         async function updateStatsFromData() {
-            const today = new Date().toLocaleDateString();
-            const liveOrders = MOCK_ORDERS.filter(o => o.status !== 'CANCELLED');
+        const today = new Date().toLocaleDateString();
+        const liveOrders = MOCK_ORDERS.filter(o => o.status !== 'CANCELLED');
 
-            const servedCount = liveOrders.filter(o => o.status === 'SERVED' || o.status === 'PAID').length;
-            const revenue = liveOrders.reduce((sum, o) => sum + (o.total || 0), 0);
+        const servedCount = liveOrders.filter(o => o.status === 'SERVED' || o.status === 'PAID').length;
+        const revenue = liveOrders.reduce((sum, o) => sum + (o.total || 0), 0);
 
-            const todayOrders = liveOrders.filter(o => {
-                const orderDate = new Date(o.created_at).toLocaleDateString();
-                return orderDate === today;
-            });
+        const todayOrders = liveOrders.filter(o => {
+        const orderDate = new Date(o.created_at).toLocaleDateString();
+        return orderDate === today;
+        });
 
-            const todayRevenueAmount = todayOrders.reduce((sum, o) => sum + (o.total || 0), 0);
-            const cancelledCount = MOCK_ORDERS.filter(o => o.status === 'CANCELLED').length;
+        const todayRevenueAmount = todayOrders.reduce((sum, o) => sum + (o.total || 0), 0);
+        const cancelledCount = MOCK_ORDERS.filter(o => o.status === 'CANCELLED').length;
 
-            MOCK_STATS.totalOrders = liveOrders.length;
-            MOCK_STATS.todayOrders = todayOrders.length;
-            MOCK_STATS.revenue = `₹${revenue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-            MOCK_STATS.todayRevenue = `₹${todayRevenueAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-            MOCK_STATS.cancelled = cancelledCount;
+        MOCK_STATS.totalOrders = liveOrders.length;
+        MOCK_STATS.todayOrders = todayOrders.length;
+        MOCK_STATS.revenue = `₹${revenue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+        MOCK_STATS.todayRevenue = `₹${todayRevenueAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+        MOCK_STATS.cancelled = cancelledCount;
 
-            // Update Connection Badge (Reachability-First Logic)
-            updateConnectionStatus();
+        // Update Connection Badge (Reachability-First Logic)
+        updateConnectionStatus();
         }
 
         // Native Listeners
@@ -958,131 +1033,189 @@
         updateConnectionStatus();
 
         function showLiveNotification(msg) {
-            const connectedBadge = document.getElementById('live-connection');
-            if (!connectedBadge) return;
-            const originalContent = connectedBadge.innerHTML;
+        const connectedBadge = document.getElementById('live-connection');
+        if (!connectedBadge) return;
+        const originalContent = connectedBadge.innerHTML;
 
-            connectedBadge.innerHTML = `<span class="w-2 h-2 bg-yellow-500 rounded-full mr-2 animate-ping"></span> ${msg}`;
-            connectedBadge.classList.replace('text-green-600', 'text-yellow-600');
-            connectedBadge.classList.replace('bg-green-50', 'bg-yellow-50');
+        connectedBadge.innerHTML = `<span class="w-2 h-2 bg-yellow-500 rounded-full mr-2 animate-ping"></span> ${msg}`;
+        connectedBadge.classList.replace('text-green-600', 'text-yellow-600');
+        connectedBadge.classList.replace('bg-green-50', 'bg-yellow-50');
 
-            setTimeout(() => {
-                connectedBadge.innerHTML = originalContent;
-                connectedBadge.classList.replace('text-yellow-600', 'text-green-600');
-                connectedBadge.classList.replace('bg-yellow-50', 'bg-green-50');
-            }, 5000);
+        setTimeout(() => {
+        connectedBadge.innerHTML = originalContent;
+        connectedBadge.classList.replace('text-yellow-600', 'text-green-600');
+        connectedBadge.classList.replace('bg-yellow-50', 'bg-green-50');
+        }, 5000);
         }
 
         function testConnection() {
-            alert("Local Mode Diagnostic: Browser LocalStorage is active and healthy.");
+        alert("Local Mode Diagnostic: Browser LocalStorage is active and healthy.");
         }
 
         // Logout Function
         async function logoutAdmin() {
-            if (confirm('Are you sure you want to logout?')) {
-                const sbClient = supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
-                await sbClient.auth.signOut();
-                sessionStorage.clear();
-                window.location.href = 'login.html';
-            }
+        if (confirm('Are you sure you want to logout?')) {
+        const sbClient = supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
+        await sbClient.auth.signOut();
+        sessionStorage.clear();
+        window.location.href = 'login.html';
+        }
         }
 
         // Print Order Ticket Function
         function printOrderTicket(orderId) {
-            const order = MOCK_ORDERS.find(o => o.id === orderId);
-            if (!order) {
-                alert('Order not found!');
-                return;
-            }
-
-            const printFrame = document.getElementById('print-frame');
-            const doc = printFrame.contentWindow.document;
-
-            const itemsHtml = order.items.map(it => `
-                <div style="display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 14px;">
-                    <span>${it.qty}x ${it.name}</span>
-                    <span>₹${(it.qty * it.price).toFixed(2)}</span>
-                </div>
-            `).join('');
-
-            const receiptHtml = `
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <title>Receipt-${order.id}</title>
-                    <style>
-                        @page { margin: 0; }
-                        body { 
-                            font-family: 'Courier New', Courier, monospace; 
-                            width: 100%; 
-                            max-width: 80mm; 
-                            margin: 0; 
-                            padding: 5mm; 
-                            color: #000; 
-                            background: #fff;
-                        }
-                        .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 12px; }
-                        .cafe-name { font-size: 24px; font-weight: 900; margin: 0; text-transform: uppercase; }
-                        .order-info { margin-bottom: 12px; font-size: 14px; line-height: 1.4; border-bottom: 1px dashed #000; padding-bottom: 8px; }
-                        .items { border-bottom: 1px dashed #000; padding-bottom: 8px; margin-bottom: 8px; }
-                        .item-row { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 14px; font-weight: bold; }
-                        .total-section { 
-                            display: flex; 
-                            justify-content: space-between; 
-                            font-size: 20px; 
-                            font-weight: 900; 
-                            margin-top: 8px;
-                            padding-top: 4px;
-                            border-top: 2px solid #000;
-                        }
-                        .footer { text-align: center; margin-top: 20px; font-size: 12px; line-height: 1.2; }
-                        .qr-placeholder { margin-top: 10px; font-size: 10px; border-top: 1px solid #000; padding-top: 5px; }
-                        @media print {
-                            body { width: 80mm; padding: 2mm; }
-                            * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                        }
-                    </style>
-                </head>
-                <body>
-                    <div class="header">
-                        <p class="cafe-name">DONERO CAFE</p>
-                        <p style="margin: 4px 0 0 0; font-size: 14px; font-weight: bold;">ORDER RECEIPT</p>
-                    </div>
-                    <div class="order-info">
-                        <div style="display: flex; justify-content: space-between;">
-                            <span><b>ID:</b> #${order.id}</span>
-                            <span><b>DATE:</b> ${new Date().toLocaleDateString()}</span>
-                        </div>
-                        <div style="margin-top: 4px;"><b>TABLE:</b> ${order.table}</div>
-                        <div><b>CLIENT:</b> ${order.customer}</div>
-                    </div>
-                    <div class="items">
-                        ${itemsHtml}
-                    </div>
-                    <div class="total-section">
-                        <span>TOTAL:</span>
-                        <span>₹${order.total.toFixed(2)}</span>
-                    </div>
-                    <div class="footer">
-                        <p><b>THANK YOU!</b><br>Visit Again at Donero Cafe</p>
-                        <p style="margin-top: 10px; font-size: 10px;">System Generated Receipt</p>
-                    </div>
-                </body>
-                </html>
-            `;
-
-            doc.open();
-            doc.write(receiptHtml);
-            doc.close();
-
-            // Wait for resources to load if any, then print
-            setTimeout(() => {
-                printFrame.contentWindow.focus();
-                printFrame.contentWindow.print();
-            }, 250);
+        const order = MOCK_ORDERS.find(o => o.id === orderId);
+        if (!order) {
+        alert('Order not found!');
+        return;
         }
-    </script>
-    </div>
+
+        const printFrame = document.getElementById('print-frame');
+        const doc = printFrame.contentWindow.document;
+
+        const itemsHtml = order.items.map(it => `
+        <div style="display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 14px;">
+            <span>${it.qty}x ${it.name}</span>
+            <span>₹${(it.qty * it.price).toFixed(2)}</span>
+        </div>
+        `).join('');
+
+        const receiptHtml = `
+        <!DOCTYPE html>
+        <html>
+
+        <head>
+            <title>Receipt-${order.id}</title>
+            <style>
+                @page {
+                    margin: 0;
+                }
+
+                body {
+                    font-family: 'Courier New', Courier, monospace;
+                    width: 100%;
+                    max-width: 80mm;
+                    margin: 0;
+                    padding: 5mm;
+                    color: #000;
+                    background: #fff;
+                }
+
+                .header {
+                    text-align: center;
+                    border-bottom: 2px solid #000;
+                    padding-bottom: 8px;
+                    margin-bottom: 12px;
+                }
+
+                .cafe-name {
+                    font-size: 24px;
+                    font-weight: 900;
+                    margin: 0;
+                    text-transform: uppercase;
+                }
+
+                .order-info {
+                    margin-bottom: 12px;
+                    font-size: 14px;
+                    line-height: 1.4;
+                    border-bottom: 1px dashed #000;
+                    padding-bottom: 8px;
+                }
+
+                .items {
+                    border-bottom: 1px dashed #000;
+                    padding-bottom: 8px;
+                    margin-bottom: 8px;
+                }
+
+                .item-row {
+                    display: flex;
+                    justify-content: space-between;
+                    margin-bottom: 4px;
+                    font-size: 14px;
+                    font-weight: bold;
+                }
+
+                .total-section {
+                    display: flex;
+                    justify-content: space-between;
+                    font-size: 20px;
+                    font-weight: 900;
+                    margin-top: 8px;
+                    padding-top: 4px;
+                    border-top: 2px solid #000;
+                }
+
+                .footer {
+                    text-align: center;
+                    margin-top: 20px;
+                    font-size: 12px;
+                    line-height: 1.2;
+                }
+
+                .qr-placeholder {
+                    margin-top: 10px;
+                    font-size: 10px;
+                    border-top: 1px solid #000;
+                    padding-top: 5px;
+                }
+
+                @media print {
+                    body {
+                        width: 80mm;
+                        padding: 2mm;
+                    }
+
+                    * {
+                        -webkit-print-color-adjust: exact;
+                        print-color-adjust: exact;
+                    }
+                }
+            </style>
+        </head>
+
+        <body>
+            <div class="header">
+                <p class="cafe-name">${window.adminProfile?.cafe_branch || 'DONERO CAFE'}</p>
+                <p style="margin: 4px 0 0 0; font-size: 14px; font-weight: bold;">ORDER RECEIPT</p>
+            </div>
+            <div class="order-info">
+                <div style="display: flex; justify-content: space-between;">
+                    <span><b>ID:</b> #${order.id}</span>
+                    <span><b>DATE:</b> ${new Date().toLocaleDateString()}</span>
+                </div>
+                <div style="margin-top: 4px;"><b>TABLE:</b> ${order.table}</div>
+                <div><b>CLIENT:</b> ${order.customer}</div>
+            </div>
+            <div class="items">
+                ${itemsHtml}
+            </div>
+            <div class="total-section">
+                <span>TOTAL:</span>
+                <span>₹${order.total.toFixed(2)}</span>
+            </div>
+            <div class="footer">
+                <p><b>THANK YOU!</b><br>Visit Again at Donero Cafe</p>
+                <p style="margin-top: 10px; font-size: 10px;">System Generated Receipt</p>
+            </div>
+        </body>
+
+        </html>
+        `;
+
+        doc.open();
+        doc.write(receiptHtml);
+        doc.close();
+
+        // Wait for resources to load if any, then print
+        setTimeout(() => {
+        printFrame.contentWindow.focus();
+        printFrame.contentWindow.print();
+        }, 250);
+        }
+        </script>
+        </div>
 </body>
 
 </html>

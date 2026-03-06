@@ -290,7 +290,12 @@
             z-index: 10;
         }
     </style>
-    <!-- Removed Supabase SDK Scripts -->
+    <!-- Supabase SDK Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+    <script>
+        const sbClient = supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.KEY);
+    </script>
 
 </head>
 
@@ -1151,26 +1156,14 @@
                 return false;
             };
 
-            // Local Storage Persistence (Instead of Supabase)
-            function getLocalOrders() {
-                try {
-                    return JSON.parse(localStorage.getItem('donero_orders')) || [];
-                } catch (e) {
-                    console.error("Error reading localStorage", e);
-                    return [];
-                }
-            }
-
-            function saveOrderToLocal(order) {
-                const orders = getLocalOrders();
-                orders.unshift(order); // New orders at the top
-                localStorage.setItem('donero_orders', JSON.stringify(orders));
-                // Dispatch event for other tabs (admin) to know there's a new order
-                window.dispatchEvent(new Event('storage'));
-            }
-
             let cart = [];
             let isPlacingOrder = false;
+
+            // Updated for Supabase
+            async function saveOrderToDb(order) {
+                const { error } = await sbClient.from('orders').insert([order]);
+                if (error) throw error;
+            }
 
             function addToCart(name, price, event) {
                 const existing = cart.find(item => item.name === name);
@@ -1320,12 +1313,21 @@
                 }
 
                 isPlacingOrder = true;
-                console.log("DEBUG: Saving Order locally:", orderData);
+                console.log("DEBUG: Saving Order to Supabase:", orderData);
 
-                // Simulate brief delay for feedback
-                setTimeout(() => {
+                // Update to Supabase
+                (async () => {
                     try {
-                        saveOrderToLocal(orderData);
+                        const { error } = await sbClient.from('orders').insert([{
+                            customer_name: orderData.customer,
+                            table_number: orderData.table_no,
+                            items: orderData.items,
+                            total_amount: orderData.total,
+                            status: 'NEW',
+                            notes: orderData.notes || ''
+                        }]);
+
+                        if (error) throw error;
 
                         if (btn) {
                             btn.innerHTML = `<span class="material-symbols-outlined">check_circle</span> Order Placed!`;
@@ -1358,16 +1360,16 @@
                             isPlacingOrder = false;
                         }, 1000);
                     } catch (err) {
-                        console.error('Local checkout error:', err);
-                        showNotification("Storage error.");
-                        alert(`Submission Failed!\n\nDetails: ${err.message || "Could not write to local storage."}`);
+                        console.error('Supabase checkout error:', err);
+                        showNotification("Network Error.");
+                        alert(`Submission Failed!\n\nDetails: ${err.message || "Could not connect to database."}`);
                         if (btn) {
                             btn.disabled = false;
                             btn.innerText = originalText;
                         }
                         isPlacingOrder = false;
                     }
-                }, 500);
+                })();
             }
 
             // Keyboard Focus Fix & Animation
@@ -1529,10 +1531,17 @@
                 const dot = badge.querySelector('span');
                 const text = badge.querySelector('span:last-child');
 
-                // In Local Mode, we just show that storage is active
-                dot.className = 'w-1.5 h-1.5 rounded-full bg-blue-500';
-                text.innerText = 'Local Mode';
-                badge.className = 'flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-blue-100 text-[10px] font-bold text-blue-700 transition-colors shadow-sm';
+                try {
+                    const { data, error } = await sbClient.from('orders').select('count', { count: 'exact', head: true });
+                    if (error) throw error;
+                    dot.className = 'w-1.5 h-1.5 rounded-full bg-green-500';
+                    text.innerText = 'Connected';
+                    badge.className = 'flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-green-100 text-[10px] font-bold text-green-700 transition-colors shadow-sm';
+                } catch (e) {
+                    dot.className = 'w-1.5 h-1.5 rounded-full bg-red-500';
+                    text.innerText = 'Offline';
+                    badge.className = 'flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-red-100 text-[10px] font-bold text-red-700 transition-colors shadow-sm';
+                }
             }
 
             // Native Listeners for instant feedback
