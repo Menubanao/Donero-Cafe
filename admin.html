@@ -28,36 +28,30 @@
                         .eq('owner_id', session.user.id)
                         .maybeSingle();
 
-                    // Also fetch from profiles for existing consistency
-                    const { data: profile } = await sbClient
-                        .from('profiles')
-                        .select('full_name, cafe_branch')
-                        .eq('id', session.user.id)
-                        .maybeSingle();
-
-                    if (restaurant || profile) {
-                        const finalCafeName = restaurant?.restaurant_name || profile?.cafe_branch || "Donero Cafe";
-                        const finalOwnerName = profile?.full_name || "Cafe Owner";
-
+                    if (restaurant) {
                         window.adminProfile = {
-                            restaurant_id: restaurant?.id || null,
-                            full_name: finalOwnerName,
-                            cafe_branch: finalCafeName,
-                            address: restaurant?.address || ""
+                            restaurant_id: restaurant.id,
+                            cafe_branch: restaurant.restaurant_name,
+                            address: restaurant.address || ""
                         };
 
-                        // Update UI with profile data
-                        document.addEventListener('DOMContentLoaded', () => {
+                        // Update UI with profile data - using a safer way to ensure DOM is ready
+                        const updateUI = () => {
                             const cafeNameEls = document.querySelectorAll('.cafe-dynamic-name');
-                            const ownerNameEls = document.querySelectorAll('.owner-dynamic-name');
                             const liveMenuLink = document.querySelector('a[href*="Donero-Cafe/"]');
-
-                            cafeNameEls.forEach(el => el.innerText = finalCafeName);
-                            ownerNameEls.forEach(el => el.innerText = finalOwnerName);
-                            if (liveMenuLink && restaurant?.id) {
-                                liveMenuLink.href = `https://menubanao.github.io/Donero-Cafe/?rid=${restaurant.id}`;
+                            cafeNameEls.forEach(el => el.innerText = restaurant.restaurant_name);
+                            if (liveMenuLink) {
+                                liveMenuLink.href = `index.html?rid=${restaurant.id}`;
                             }
-                        });
+                        };
+
+                        if (document.readyState === 'loading') {
+                            document.addEventListener('DOMContentLoaded', updateUI);
+                        } else {
+                            updateUI();
+                        }
+                    } else {
+                        console.warn("No restaurant found for this user.");
                     }
                 } catch (e) {
                     console.error("Profile load error:", e);
@@ -521,16 +515,16 @@
         added yet. Use "Add Item" or "Quick Add".</p>`;
     } else {
     list.innerHTML = formItems.map(item => {
-    const safeId = typeof item.id === 'string' ? `'${item.id}'` : item.id;
+    const idVal = typeof item.id === 'string' ? item.id : item.id.toString();
     return `
     <div class="flex items-center gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 group">
         <div class="flex-1">
-            <input type="text" value="${item.name}" oninput="updateFormItem(${safeId}, 'name', this.value)" required
+            <input type="text" value="${item.name}" oninput="updateFormItem('${idVal}', 'name', this.value)" required
                 class="w-full bg-white border-slate-200 rounded-lg px-3 py-1.5 text-sm focus:ring-1 focus:ring-primary"
                 placeholder="Item Name">
         </div>
         <div class="w-16">
-            <input type="number" value="${item.qty}" min="1" oninput="updateFormItem(${safeId}, 'qty', this.value)"
+            <input type="number" value="${item.qty}" min="1" oninput="updateFormItem('${idVal}', 'qty', this.value)"
                 required
                 class="w-full bg-white border-slate-200 rounded-lg px-2 py-1.5 text-sm focus:ring-1 focus:ring-primary text-center"
                 placeholder="Qty">
@@ -538,11 +532,11 @@
         <div class="w-24 relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">₹</span>
             <input type="number" step="0.01" value="${item.price}"
-                oninput="updateFormItem(${safeId}, 'price', this.value)" required
+                oninput="updateFormItem('${idVal}', 'price', this.value)" required
                 class="w-full bg-white border-slate-200 rounded-lg pl-6 pr-3 py-1.5 text-sm focus:ring-1 focus:ring-primary"
                 placeholder="Price">
         </div>
-        <button type="button" onclick="removeItemFromForm(${safeId})"
+        <button type="button" onclick="removeItemFromForm('${idVal}')"
             class="text-slate-300 hover:text-red-500 transition-colors">
             <span class="material-symbols-outlined text-lg">delete</span>
         </button>
@@ -781,7 +775,7 @@
         <div>
             <p class="text-slate-500 text-[10px] font-bold uppercase mb-1">${stat.title}</p>
             <h4 class="text-2xl font-black ${stat.color === 'primary' ? 'text-primary' : ''}"
-                style="${stat.color !== 'primary' ? `color: ${stat.color}` : ''}">${stat.value}</h4>
+                style="${stat.color !== 'primary' ? 'color: ' + stat.color : ''}">${stat.value}</h4>
         </div>
         ${stat.subtext ? `<p class="text-[10px] font-bold text-slate-400 mt-2 uppercase tracking-tight">${stat.subtext}
         </p>` : ''}
@@ -861,8 +855,7 @@
     restaurant_id: window.adminProfile?.restaurant_id,
     customer_name: orderData.customer,
     table_number: orderData.table_no,
-    items: orderData.items,
-    total_amount: orderData.total,
+    total: orderData.total,
     notes: orderData.notes,
     status: orderData.status || 'NEW'
     };
@@ -871,6 +864,22 @@
     const { error } = await sbClient.from('orders').update(payload).eq('id', editingOrderId);
     if (error) throw error;
     console.log("Update success for:", editingOrderId);
+
+    // Update order items
+    // First, delete existing items for this order
+    const { error: deleteError } = await sbClient.from('order_items').delete().eq('order_id', editingOrderId);
+    if (deleteError) throw deleteError;
+
+    // Then, insert new items
+    const itemsPayload = validItems.map(item => ({
+    order_id: editingOrderId,
+    name: item.name,
+    qty: item.qty,
+    price: item.price
+    }));
+    const { error: insertItemsError } = await sbClient.from('order_items').insert(itemsPayload);
+    if (insertItemsError) throw insertItemsError;
+
     } else {
     const { error } = await sbClient.from('orders').insert([payload]);
     if (error) throw error;
@@ -933,20 +942,30 @@
     if (refreshBtn) refreshBtn.querySelector('span').classList.add('animate-spin');
 
     try {
-    // If adminProfile is not yet loaded, wait a bit or try to get session again
-    if (!window.adminProfile?.restaurant_id) {
-    console.log("Waiting for restaurant profile...");
+    // Get session and restaurant ID if not available
+    let restaurantId = window.adminProfile?.restaurant_id;
+
+    if (!restaurantId) {
     const { data: { session } } = await sbClient.auth.getSession();
     if (session) {
-    const { data: res } = await sbClient.from('restaurants').select('id').eq('owner_id', session.user.id).single();
-    if (res) window.adminProfile = { ...window.adminProfile, restaurant_id: res.id };
+    const { data: res } = await sbClient.from('restaurants').select('id, restaurant_name').eq('owner_id',
+    session.user.id).single();
+    if (res) {
+    restaurantId = res.id;
+    window.adminProfile = { ...window.adminProfile, restaurant_id: res.id, cafe_branch: res.restaurant_name };
     }
+    }
+    }
+
+    if (!restaurantId) {
+    console.warn("No restaurant ID found, skipping fetch.");
+    return;
     }
 
     const { data, error } = await sbClient
     .from('orders')
-    .select('*')
-    .eq('restaurant_id', window.adminProfile?.restaurant_id)
+    .select('*, order_items(*)')
+    .eq('restaurant_id', restaurantId)
     .order('created_at', { ascending: false });
 
     if (error) throw error;
@@ -955,18 +974,24 @@
     id: o.id,
     customer: o.customer_name,
     table: o.table_number,
-    items: o.items,
-    total: parseFloat(o.total_amount),
+    items: o.order_items || [],
+    total: parseFloat(o.total),
     status: o.status,
-    notes: o.notes,
+    notes: o.notes || '',
     time: formatDbDate(o.created_at),
     created_at: o.created_at,
-    progress: o.status === 'PREPARING' ? 45 : 0 // Mock progress for UI
+    progress: o.status === 'PREPARING' ? 45 : 0
     }));
 
     updateStatsFromData();
     renderOrders();
     renderStats();
+
+    // Only setup realtime once we have the ID
+    if (!window.realtimeInitialized) {
+    setupRealtimeListener();
+    window.realtimeInitialized = true;
+    }
     } catch (err) {
     console.error("Fetch error:", err);
     } finally {
@@ -976,7 +1001,19 @@
     }
     }
 
-    console.log("Setting up Supabase Realtime for Restaurant:", window.adminProfile?.restaurant_id);
+    function setupRealtimeListener() {
+    const restaurantId = window.adminProfile?.restaurant_id;
+    if (!restaurantId) {
+    console.log("Waiting for restaurantId to setup realtime...");
+    // If not available yet, we'll try again after initial fetch or profile load
+    return;
+    }
+
+    console.log("Setting up Supabase Realtime for Restaurant:", restaurantId);
+
+    // Remove existing channel if any
+    sbClient.removeChannel(sbClient.channel('orders-realtime'));
+
     sbClient
     .channel('orders-realtime')
     .on(
@@ -985,19 +1022,19 @@
     event: '*',
     schema: 'public',
     table: 'orders',
-    filter: `restaurant_id=eq.${window.adminProfile?.restaurant_id}`
+    filter: `restaurant_id=eq.${restaurantId}`
     },
     (payload) => {
     console.log('Change received!', payload);
     fetchInitialOrders();
     if (payload.eventType === 'INSERT') {
     showLiveNotification("New Order Received!");
-    // Play a sound if possible
     try { new Audio('https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3').play(); } catch(e){}
     }
     }
     )
     .subscribe();
+    }
     }
 
     function formatDbDate(dateString) {
