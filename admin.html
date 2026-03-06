@@ -24,7 +24,7 @@
                     // Try to fetch from restaurants table first
                     const { data: restaurant, error: resError } = await sbClient
                         .from('restaurants')
-                        .select('restaurant_name, address')
+                        .select('id, restaurant_name, address')
                         .eq('owner_id', session.user.id)
                         .maybeSingle();
 
@@ -40,6 +40,7 @@
                         const finalOwnerName = profile?.full_name || "Cafe Owner";
 
                         window.adminProfile = {
+                            restaurant_id: restaurant?.id || null,
                             full_name: finalOwnerName,
                             cafe_branch: finalCafeName,
                             address: restaurant?.address || ""
@@ -49,9 +50,13 @@
                         document.addEventListener('DOMContentLoaded', () => {
                             const cafeNameEls = document.querySelectorAll('.cafe-dynamic-name');
                             const ownerNameEls = document.querySelectorAll('.owner-dynamic-name');
+                            const liveMenuLink = document.querySelector('a[href*="Donero-Cafe/"]');
 
                             cafeNameEls.forEach(el => el.innerText = finalCafeName);
                             ownerNameEls.forEach(el => el.innerText = finalOwnerName);
+                            if (liveMenuLink && restaurant?.id) {
+                                liveMenuLink.href = `https://menubanao.github.io/Donero-Cafe/?rid=${restaurant.id}`;
+                            }
                         });
                     }
                 } catch (e) {
@@ -853,6 +858,7 @@
     console.log("Submitting to Supabase. Mode:", editingOrderId ? "UPDATE" : "INSERT", "ID:", editingOrderId);
 
     const payload = {
+    restaurant_id: window.adminProfile?.restaurant_id,
     customer_name: orderData.customer,
     table_number: orderData.table_no,
     items: orderData.items,
@@ -927,9 +933,20 @@
     if (refreshBtn) refreshBtn.querySelector('span').classList.add('animate-spin');
 
     try {
+    // If adminProfile is not yet loaded, wait a bit or try to get session again
+    if (!window.adminProfile?.restaurant_id) {
+    console.log("Waiting for restaurant profile...");
+    const { data: { session } } = await sbClient.auth.getSession();
+    if (session) {
+    const { data: res } = await sbClient.from('restaurants').select('id').eq('owner_id', session.user.id).single();
+    if (res) window.adminProfile = { ...window.adminProfile, restaurant_id: res.id };
+    }
+    }
+
     const { data, error } = await sbClient
     .from('orders')
     .select('*')
+    .eq('restaurant_id', window.adminProfile?.restaurant_id)
     .order('created_at', { ascending: false });
 
     if (error) throw error;
@@ -959,13 +976,17 @@
     }
     }
 
-    function setupRealtimeListener() {
-    console.log("Setting up Supabase Realtime...");
+    console.log("Setting up Supabase Realtime for Restaurant:", window.adminProfile?.restaurant_id);
     sbClient
-    .channel('schema-db-changes')
+    .channel('orders-realtime')
     .on(
     'postgres_changes',
-    { event: '*', schema: 'public', table: 'orders' },
+    {
+    event: '*',
+    schema: 'public',
+    table: 'orders',
+    filter: `restaurant_id=eq.${window.adminProfile?.restaurant_id}`
+    },
     (payload) => {
     console.log('Change received!', payload);
     fetchInitialOrders();

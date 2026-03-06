@@ -1156,21 +1156,137 @@
                 return false;
             };
 
+            const params = new URLSearchParams(window.location.search);
+            const restaurantId = params.get("rid");
             let cart = [];
             let isPlacingOrder = false;
 
-            // Updated for Supabase
-            async function saveOrderToDb(order) {
-                const { error } = await sbClient.from('orders').insert([order]);
-                if (error) throw error;
+            window.addEventListener('load', () => {
+                if (restaurantId) {
+                    loadRestaurantData();
+                } else {
+                    console.log("No Restaurant ID provided in URL");
+                }
+            });
+
+            async function loadRestaurantData() {
+                try {
+                    // Update connection badge to show loading
+                    const badge = document.getElementById('connection-badge');
+                    if (badge) {
+                        badge.querySelector('span:last-child').innerText = 'Loading...';
+                    }
+
+                    // 1. Fetch Restaurant Info
+                    const { data: restaurant, error: resError } = await sbClient
+                        .from("restaurants")
+                        .select("restaurant_name")
+                        .eq("id", restaurantId)
+                        .single();
+
+                    if (resError) throw resError;
+                    if (restaurant) {
+                        document.querySelector('h1').innerText = restaurant.restaurant_name;
+                        document.title = `${restaurant.restaurant_name} - Menu`;
+                    }
+
+                    // 2. Fetch Menu Items
+                    const { data: menuItems, error: menuError } = await sbClient
+                        .from("menu_items")
+                        .select("*")
+                        .eq("restaurant_id", restaurantId);
+
+                    if (menuError) throw menuError;
+                    if (menuItems) {
+                        renderMenu(menuItems);
+                    }
+                } catch (err) {
+                    console.error("Error loading restaurant data:", err);
+                    showNotification("Failed to load menu.");
+                }
             }
 
-            function addToCart(name, price, event) {
-                const existing = cart.find(item => item.name === name);
+            function renderMenu(items) {
+                const categories = [...new Set(items.map(i => i.category))];
+                const nav = document.getElementById('category-nav');
+                const main = document.querySelector('main');
+
+                // Keep the hero banner text at the top
+                const heroTextSnippet = `
+                    <div class="pt-8 pb-6 flex flex-col justify-end">
+                        <p class="font-handwritten text-4xl text-accent opacity-80 rotate-[-2deg]">Freshly Made,</p>
+                        <p class="font-handwritten text-5xl text-accent font-bold mt-2 ml-8 rotate-[1deg]">Just for You</p>
+                    </div>
+                `;
+
+                // Update Navigation
+                nav.innerHTML = categories.map(cat => `
+                    <a class="nav-link flex-none px-5 py-2 rounded-full bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-sm font-semibold border border-slate-200 dark:border-slate-700 shadow-sm hover:shadow-md transition-shadow"
+                        href="#${cat.toLowerCase().replace(/\s+/g, '-')}">${cat}</a>
+                `).join('');
+
+                // Update Menu Sections
+                let mainContent = heroTextSnippet;
+                categories.forEach((cat, index) => {
+                    const catId = cat.toLowerCase().replace(/\s+/g, '-');
+                    const isEven = index % 2 !== 0;
+                    const headerClass = isEven ? 'ribbon-header-right' : 'ribbon-header';
+                    const containerClass = isEven ? 'items-end' : 'items-start';
+                    const marginClass = isEven ? '-mr-4' : '-ml-4';
+
+                    const sectionItems = items.filter(i => i.category === cat);
+
+                    mainContent += `
+                        <section id="${catId}" class="scroll-mt-32">
+                            <div class="flex flex-col ${containerClass} mb-8 ${marginClass}">
+                                <h2 class="${headerClass} text-lg">${cat}</h2>
+                            </div>
+                            <div class="grid gap-4">
+                                ${sectionItems.map(item => `
+                                    <div class="menu-item bg-white dark:bg-slate-800 rounded-xl overflow-hidden shadow-sm border border-slate-100 dark:border-slate-700 flex">
+                                        <div class="w-32 h-32 flex-shrink-0 bg-cover bg-center"
+                                            style="background-image: url('${item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80'}')">
+                                        </div>
+                                        <div class="p-4 flex flex-col justify-between flex-1">
+                                            <div>
+                                                <h3 class="font-bold text-slate-900 dark:text-slate-100">${item.name}</h3>
+                                                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">${item.category}</p>
+                                            </div>
+                                            <div class="flex items-center justify-between mt-2">
+                                                <span class="font-bold text-primary" style="color: #965223;">₹${item.price}</span>
+                                                <button onclick="addToCart('${item.name}', ${item.price}, event, '${item.id}')"
+                                                    data-item-id="${item.id}"
+                                                    data-item-name="${item.name}"
+                                                    class="bg-primary text-white rounded-lg px-4 py-1.5 text-sm font-bold flex items-center gap-1 hover:scale-95 transition-transform active:bg-primary/90"
+                                                    style="background-color: #EDA747;">
+                                                    <span class="material-symbols-outlined text-base">add</span> <span>Add</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </section>
+                    `;
+                });
+                main.innerHTML = mainContent;
+
+                // Re-bind listeners and highlights
+                updateNavHighlight();
+                const newNavLinks = document.querySelectorAll('.nav-link');
+                newNavLinks.forEach(link => {
+                    link.addEventListener('click', (e) => {
+                        setTimeout(updateNavHighlight, 100);
+                    });
+                });
+            }
+
+            function addToCart(name, price, event, id) {
+                const existing = cart.find(item => item.id === id);
                 if (existing) {
                     existing.quantity += 1;
                 } else {
-                    cart.push({ name, price, quantity: 1 });
+                    cart.push({ id, name, price, quantity: 1 });
                 }
                 updateCartUI();
 
@@ -1191,8 +1307,8 @@
                 showNotification(`${name} added to cart!`);
             }
 
-            function removeFromCart(name, event) {
-                const index = cart.findIndex(item => item.name === name);
+            function removeFromCart(id, event) {
+                const index = cart.findIndex(item => item.id === id);
                 if (index > -1) {
                     if (cart[index].quantity > 1) {
                         cart[index].quantity -= 1;
@@ -1232,10 +1348,10 @@
                 modalTotal.innerText = `₹${total}`;
 
                 // Update Add Buttons with count
-                const addButtons = document.querySelectorAll('button[data-item-name]');
+                const addButtons = document.querySelectorAll('button[data-item-id]');
                 addButtons.forEach(btn => {
-                    const itemName = btn.getAttribute('data-item-name');
-                    const cartItem = cart.find(item => item.name === itemName);
+                    const itemId = btn.getAttribute('data-item-id');
+                    const cartItem = cart.find(item => item.id === itemId);
                     const qty = cartItem ? cartItem.quantity : 0;
                     const span = btn.querySelector('span:not(.material-symbols-outlined)');
                     if (span) {
@@ -1250,11 +1366,11 @@
                         <p class="text-xs text-slate-500">₹${item.price} x ${item.quantity}</p>
                     </div>
                     <div class="flex items-center gap-2 bg-slate-200/50 dark:bg-slate-900 rounded-lg p-1">
-                        <button onclick="removeFromCart('${item.name}', event)" class="w-8 h-8 flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 rounded-md transition-all active:scale-90">
+                        <button onclick="removeFromCart('${item.id}', event)" class="w-8 h-8 flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 rounded-md transition-all active:scale-90">
                             <span class="material-symbols-outlined text-sm">remove</span>
                         </button>
                         <span class="font-bold text-sm w-4 text-center">${item.quantity}</span>
-                        <button onclick="addToCart('${item.name}', ${item.price}, event)" class="w-8 h-8 flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 rounded-md transition-all active:scale-90 text-primary">
+                        <button onclick="addToCart('${item.name}', ${item.price}, event, '${item.id}')" class="w-8 h-8 flex items-center justify-center hover:bg-white dark:hover:bg-slate-700 rounded-md transition-all active:scale-90 text-primary">
                             <span class="material-symbols-outlined text-sm">add</span>
                         </button>
                     </div>
@@ -1315,19 +1431,34 @@
                 isPlacingOrder = true;
                 console.log("DEBUG: Saving Order to Supabase:", orderData);
 
-                // Update to Supabase
+                // Update to Supabase using multi-tenant schema
                 (async () => {
                     try {
-                        const { error } = await sbClient.from('orders').insert([{
-                            customer_name: orderData.customer,
-                            table_number: orderData.table_no,
-                            items: orderData.items,
-                            total_amount: orderData.total,
-                            status: 'NEW',
-                            notes: orderData.notes || ''
-                        }]);
+                        const { data: order, error: orderError } = await sbClient
+                            .from('orders')
+                            .insert([{
+                                restaurant_id: restaurantId,
+                                customer_name: userName,
+                                table_number: tableName,
+                                status: 'NEW',
+                                total: total
+                            }])
+                            .select()
+                            .single();
 
-                        if (error) throw error;
+                        if (orderError) throw orderError;
+
+                        const { error: itemsError } = await sbClient
+                            .from('order_items')
+                            .insert(cart.map(item => ({
+                                order_id: order.id,
+                                menu_item_id: item.id,
+                                name: item.name,
+                                price: item.price,
+                                qty: item.quantity
+                            })));
+
+                        if (itemsError) throw itemsError;
 
                         if (btn) {
                             btn.innerHTML = `<span class="material-symbols-outlined">check_circle</span> Order Placed!`;
